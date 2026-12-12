@@ -1,20 +1,44 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/habit_item.dart';
 import '../services/storage_service.dart';
+import 'wrapped_screen.dart';
 
 class HabitsScreen extends StatefulWidget {
-  const HabitsScreen({super.key, this.storage});
+  const HabitsScreen({
+    super.key,
+    this.storage,
+    this.wrappedButtonKey,
+    this.onWrappedTapped,
+  });
 
   final StorageService? storage;
+  final GlobalKey? wrappedButtonKey;
+  final VoidCallback? onWrappedTapped;
 
   @override
   State<HabitsScreen> createState() => _HabitsScreenState();
 }
 
 class _HabitsScreenState extends State<HabitsScreen> {
+  static const _goodTemplates = [
+    ('Drink 2L Water', 'Stay hydrated'),
+    ('Read 20 Mins', 'Daily learning'),
+    ('Workout 30m', 'Move your body'),
+    ('Sleep 8 Hours', 'Consistent rest'),
+  ];
+
+  static const _badTemplates = [
+    ('No Doomscrolling', 'Protect your focus'),
+    ('No Junk Food', 'Eat clean today'),
+    ('No Late Caffeine', 'Better sleep'),
+    ('No Snoozing', 'Wake up on first alarm'),
+  ];
+
   late final StorageService _storage = widget.storage ?? StorageService();
   List<HabitItem> _habits = [];
+  HabitKind _selectedVault = HabitKind.good;
   bool _loading = true;
 
   @override
@@ -37,10 +61,22 @@ class _HabitsScreenState extends State<HabitsScreen> {
   }
 
   Future<void> _toggleToday(HabitItem habit) async {
+    HapticFeedback.selectionClick();
     final today = DateTime.now();
     setState(() {
       _habits = _habits
           .map((h) => h.id == habit.id ? h.toggleForDate(today) : h)
+          .toList();
+    });
+    await _save();
+  }
+
+  Future<void> _toggleSlipToday(HabitItem habit) async {
+    HapticFeedback.mediumImpact();
+    final today = DateTime.now();
+    setState(() {
+      _habits = _habits
+          .map((h) => h.id == habit.id ? h.toggleSlipForDate(today) : h)
           .toList();
     });
     await _save();
@@ -53,75 +89,169 @@ class _HabitsScreenState extends State<HabitsScreen> {
     await _save();
   }
 
+  Future<void> _openWrapped() async {
+    widget.onWrappedTapped?.call();
+    final todos = await _storage.loadTodos();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => WrappedScreen(habits: _habits, todos: todos),
+      ),
+    );
+  }
+
   Future<void> _openAddHabitSheet() async {
     final titleController = TextEditingController();
     final subtitleController = TextEditingController();
+    var kind = _selectedVault;
+    var durationPreset = HabitDurationPreset.thirtyDays;
 
     final created = await showModalBottomSheet<HabitItem>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (context) {
-        final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(20, 4, 20, 24 + bottomInset),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'New Habit',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w600,
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+            final templates =
+                kind == HabitKind.good ? _goodTemplates : _badTemplates;
+            return Padding(
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 24 + bottomInset),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Add to Habit Vault',
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
                     ),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: titleController,
-                autofocus: true,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  labelText: 'Habit name (e.g. Drink 2L water)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: subtitleController,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  labelText: 'Goal or cue (optional)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: () {
-                    final title = titleController.text.trim();
-                    if (title.isEmpty) return;
-                    Navigator.of(context).pop(
-                      HabitItem(
-                        id: DateTime.now().microsecondsSinceEpoch.toString(),
-                        title: title,
-                        subtitle: subtitleController.text.trim(),
-                        createdAt: DateTime.now(),
+                    const SizedBox(height: 12),
+                    SegmentedButton<HabitKind>(
+                      segments: const [
+                        ButtonSegment(
+                          value: HabitKind.good,
+                          icon: Icon(Icons.auto_awesome_rounded),
+                          label: Text('Good Habit'),
+                        ),
+                        ButtonSegment(
+                          value: HabitKind.bad,
+                          icon: Icon(Icons.shield_rounded),
+                          label: Text('Bad Habit'),
+                        ),
+                      ],
+                      selected: {kind},
+                      onSelectionChanged: (sel) {
+                        setModalState(() => kind = sel.first);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Quick Vault Templates',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final tpl in templates)
+                          ActionChip(
+                            label: Text(tpl.$1),
+                            onPressed: () {
+                              titleController.text = tpl.$1;
+                              subtitleController.text = tpl.$2;
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: titleController,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: InputDecoration(
+                        labelText: kind == HabitKind.good
+                            ? 'Good habit name'
+                            : 'Bad habit to avoid',
+                        border: const OutlineInputBorder(),
                       ),
-                    );
-                  },
-                  icon: const Icon(Icons.auto_awesome_rounded),
-                  label: const Text('Create Habit'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: subtitleController,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: const InputDecoration(
+                        labelText: 'Goal or cue (optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Challenge Limit',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final preset in HabitDurationPreset.values)
+                          ChoiceChip(
+                            label: Text(switch (preset) {
+                              HabitDurationPreset.sevenDays => '7 Days',
+                              HabitDurationPreset.thirtyDays => '30 Days',
+                              HabitDurationPreset.ninetyDays => '90 Days',
+                              HabitDurationPreset.forever => '∞ Forever',
+                            }),
+                            selected: durationPreset == preset,
+                            onSelected: (_) =>
+                                setModalState(() => durationPreset = preset),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          final title = titleController.text.trim();
+                          if (title.isEmpty) return;
+                          final now = DateTime.now();
+                          Navigator.of(context).pop(
+                            HabitItem(
+                              id: now.microsecondsSinceEpoch.toString(),
+                              title: title,
+                              subtitle: subtitleController.text.trim(),
+                              kind: kind,
+                              createdAt: now,
+                              expiresAt: HabitItem.expiryFromPreset(
+                                durationPreset,
+                                now,
+                              ),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('Save to Vault'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
 
     if (created != null) {
-      setState(() => _habits.insert(0, created));
+      setState(() {
+        _selectedVault = created.kind;
+        _habits.insert(0, created);
+      });
       await _save();
     }
   }
@@ -131,15 +261,19 @@ class _HabitsScreenState extends State<HabitsScreen> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final today = DateTime.now();
-    final doneToday = _habits.where((h) => h.isCompletedToday).length;
-    final progress = _habits.isEmpty ? 0.0 : doneToday / _habits.length;
+    final visible = _habits.where((h) => h.kind == _selectedVault).toList();
+    final doneToday = visible.where((h) => h.isCompletedToday).length;
+    final progress = visible.isEmpty ? 0.0 : doneToday / visible.length;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'habits_fab',
         onPressed: _openAddHabitSheet,
         icon: const Icon(Icons.add_rounded),
-        label: const Text('Add Habit'),
+        label: Text(
+          _selectedVault == HabitKind.good ? 'Add Good' : 'Add Bad',
+        ),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -154,12 +288,12 @@ class _HabitsScreenState extends State<HabitsScreen> {
                       borderRadius: BorderRadius.circular(24),
                     ),
                     child: Padding(
-                      padding: const EdgeInsets.all(18),
+                      padding: const EdgeInsets.all(16),
                       child: Row(
                         children: [
                           SizedBox(
-                            width: 54,
-                            height: 54,
+                            width: 52,
+                            height: 52,
                             child: Stack(
                               alignment: Alignment.center,
                               children: [
@@ -178,46 +312,82 @@ class _HabitsScreenState extends State<HabitsScreen> {
                               ],
                             ),
                           ),
-                          const SizedBox(width: 16),
+                          const SizedBox(width: 14),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Daily Habits',
+                                  _selectedVault == HabitKind.good
+                                      ? 'Good Habits Vault'
+                                      : 'Bad Habits Vault',
                                   style: textTheme.titleMedium?.copyWith(
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                const SizedBox(height: 2),
                                 Text(
-                                  '$doneToday of ${_habits.length} completed today',
-                                  style: textTheme.bodyMedium?.copyWith(
+                                  _selectedVault == HabitKind.good
+                                      ? '$doneToday of ${visible.length} done today'
+                                      : '$doneToday of ${visible.length} stayed clean today',
+                                  style: textTheme.bodySmall?.copyWith(
                                     color: scheme.onSurfaceVariant,
                                   ),
                                 ),
                               ],
                             ),
                           ),
+                          FilledButton.tonalIcon(
+                            key: widget.wrappedButtonKey,
+                            onPressed: _openWrapped,
+                            icon: const Icon(Icons.celebration_rounded, size: 18),
+                            label: const Text('Wrapped'),
+                          ),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<HabitKind>(
+                      segments: const [
+                        ButtonSegment(
+                          value: HabitKind.good,
+                          icon: Icon(Icons.auto_awesome_rounded),
+                          label: Text('Good Vault'),
+                        ),
+                        ButtonSegment(
+                          value: HabitKind.bad,
+                          icon: Icon(Icons.shield_rounded),
+                          label: Text('Bad Vault'),
+                        ),
+                      ],
+                      selected: {_selectedVault},
+                      onSelectionChanged: (sel) {
+                        setState(() => _selectedVault = sel.first);
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   Expanded(
-                    child: _habits.isEmpty
+                    child: visible.isEmpty
                         ? Center(
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
-                                  Icons.auto_awesome_rounded,
+                                  _selectedVault == HabitKind.good
+                                      ? Icons.auto_awesome_rounded
+                                      : Icons.shield_rounded,
                                   size: 48,
                                   color: scheme.primary.withValues(alpha: 0.6),
                                 ),
                                 const SizedBox(height: 10),
                                 Text(
-                                  'Build your routine. Tap Add Habit!',
+                                  _selectedVault == HabitKind.good
+                                      ? 'Add good habits to build daily streaks!'
+                                      : 'Add bad habits to track clean days vs slips!',
+                                  textAlign: TextAlign.center,
                                   style: textTheme.bodyMedium?.copyWith(
                                     color: scheme.onSurfaceVariant,
                                   ),
@@ -227,13 +397,15 @@ class _HabitsScreenState extends State<HabitsScreen> {
                           )
                         : ListView.separated(
                             padding: const EdgeInsets.only(bottom: 88),
-                            itemCount: _habits.length,
+                            itemCount: visible.length,
                             separatorBuilder: (_, _) =>
                                 const SizedBox(height: 10),
                             itemBuilder: (context, index) {
-                              final habit = _habits[index];
+                              final habit = visible[index];
                               final done = habit.isCompletedToday;
+                              final slipped = habit.isSlippedToday;
                               final streak = habit.currentStreak(today);
+                              final isBad = habit.kind == HabitKind.bad;
 
                               return Dismissible(
                                 key: ValueKey(habit.id),
@@ -253,10 +425,13 @@ class _HabitsScreenState extends State<HabitsScreen> {
                                 ),
                                 child: Card(
                                   elevation: 0,
-                                  color: done
-                                      ? scheme.primaryContainer
-                                          .withValues(alpha: 0.55)
-                                      : scheme.surfaceContainerLow,
+                                  color: slipped
+                                      ? scheme.errorContainer
+                                          .withValues(alpha: 0.4)
+                                      : done
+                                          ? scheme.primaryContainer
+                                              .withValues(alpha: 0.55)
+                                          : scheme.surfaceContainerLow,
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(20),
                                   ),
@@ -281,23 +456,17 @@ class _HabitsScreenState extends State<HabitsScreen> {
                                                           FontWeight.w700,
                                                     ),
                                                   ),
-                                                  if (habit
-                                                      .subtitle.isNotEmpty)
-                                                    Padding(
-                                                      padding:
-                                                          const EdgeInsets.only(
-                                                        top: 2,
-                                                      ),
-                                                      child: Text(
-                                                        habit.subtitle,
-                                                        style: textTheme
-                                                            .bodySmall
-                                                            ?.copyWith(
-                                                          color: scheme
-                                                              .onSurfaceVariant,
-                                                        ),
-                                                      ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    habit.subtitle.isNotEmpty
+                                                        ? '${habit.subtitle} • ${habit.limitLabel(today)}'
+                                                        : habit.limitLabel(today),
+                                                    style: textTheme.bodySmall
+                                                        ?.copyWith(
+                                                      color: scheme
+                                                          .onSurfaceVariant,
                                                     ),
+                                                  ),
                                                 ],
                                               ),
                                             ),
@@ -336,8 +505,30 @@ class _HabitsScreenState extends State<HabitsScreen> {
                                                 ],
                                               ),
                                             ),
-                                            const SizedBox(width: 8),
+                                            const SizedBox(width: 6),
+                                            if (isBad)
+                                              IconButton.filledTonal(
+                                                tooltip: 'Slipped today',
+                                                style: IconButton.styleFrom(
+                                                  backgroundColor: slipped
+                                                      ? scheme.error
+                                                      : scheme
+                                                          .surfaceContainerHighest,
+                                                  foregroundColor: slipped
+                                                      ? scheme.onError
+                                                      : scheme.onSurfaceVariant,
+                                                ),
+                                                onPressed: () =>
+                                                    _toggleSlipToday(habit),
+                                                icon: const Icon(
+                                                  Icons.close_rounded,
+                                                ),
+                                              ),
+                                            const SizedBox(width: 4),
                                             IconButton.filled(
+                                              tooltip: isBad
+                                                  ? 'Stayed clean today'
+                                                  : 'Completed today',
                                               style: IconButton.styleFrom(
                                                 backgroundColor: done
                                                     ? scheme.primary
@@ -393,6 +584,7 @@ class _SevenDayStrip extends StatelessWidget {
       children: List.generate(7, (i) {
         final date = today.subtract(Duration(days: 6 - i));
         final done = habit.isCompletedOn(date);
+        final slipped = habit.isSlippedOn(date);
         final isToday = i == 6;
 
         return Column(
@@ -411,20 +603,28 @@ class _SevenDayStrip extends StatelessWidget {
               height: 24,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: done
-                    ? scheme.primary
-                    : scheme.surface.withValues(alpha: 0.8),
-                border: isToday && !done
+                color: slipped
+                    ? scheme.error
+                    : done
+                        ? scheme.primary
+                        : scheme.surface.withValues(alpha: 0.8),
+                border: isToday && !done && !slipped
                     ? Border.all(color: scheme.primary, width: 1.5)
                     : null,
               ),
-              child: done
+              child: slipped
                   ? Icon(
-                      Icons.check_rounded,
+                      Icons.close_rounded,
                       size: 14,
-                      color: scheme.onPrimary,
+                      color: scheme.onError,
                     )
-                  : null,
+                  : done
+                      ? Icon(
+                          Icons.check_rounded,
+                          size: 14,
+                          color: scheme.onPrimary,
+                        )
+                      : null,
             ),
           ],
         );

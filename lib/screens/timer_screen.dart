@@ -1,18 +1,29 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../services/notification_service.dart';
+import '../services/storage_service.dart';
 import '../utils/time_formatters.dart';
 
 class TimerScreen extends StatefulWidget {
-  const TimerScreen({super.key});
+  const TimerScreen({
+    super.key,
+    this.storage,
+    this.startButtonKey,
+    this.onStartTapped,
+  });
+
+  final StorageService? storage;
+  final GlobalKey? startButtonKey;
+  final VoidCallback? onStartTapped;
 
   @override
   State<TimerScreen> createState() => _TimerScreenState();
 }
 
-class _TimerScreenState extends State<TimerScreen> {
+class _TimerScreenState extends State<TimerScreen> with WidgetsBindingObserver {
   static const List<Duration> _presets = [
     Duration(minutes: 1),
     Duration(minutes: 5),
@@ -21,8 +32,11 @@ class _TimerScreenState extends State<TimerScreen> {
     Duration(minutes: 45),
   ];
 
+  late final StorageService _storage = widget.storage ?? StorageService();
+
   Duration _totalDuration = const Duration(minutes: 5);
   Duration _remaining = const Duration(minutes: 5);
+  DateTime? _endTime;
   Timer? _countdownTimer;
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
@@ -32,6 +46,8 @@ class _TimerScreenState extends State<TimerScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _restoreTimerState();
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) {
         setState(() => _now = DateTime.now());
@@ -41,72 +57,181 @@ class _TimerScreenState extends State<TimerScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     _clockTimer?.cancel();
     super.dispose();
   }
 
-  void _startOrPause() {
-    if (_isRunning) {
-      _countdownTimer?.cancel();
-      setState(() => _isRunning = false);
-      return;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isRunning && _endTime != null) {
+      _syncWithEndTime();
     }
+  }
 
-    if (_remaining <= Duration.zero) {
-      setState(() {
-        _remaining = _totalDuration;
-        _isFinished = false;
-      });
-    }
-
-    setState(() {
-      _isRunning = true;
-      _isFinished = false;
-    });
-
-    _countdownTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      if (!mounted) return;
-      if (_remaining <= const Duration(milliseconds: 200)) {
-        _countdownTimer?.cancel();
-        HapticFeedback.heavyImpact();
-        SystemSound.play(SystemSoundType.alert);
+  Future<void> _restoreTimerState() async {
+    final snapshot = await _storage.loadTimerState();
+    if (!mounted || snapshot == null) return;
+    final total = Duration(seconds: snapshot.totalSeconds);
+    final endMillis = snapshot.endTimeMillis;
+    if (endMillis != null) {
+      final end = DateTime.fromMillisecondsSinceEpoch(endMillis);
+      final left = end.difference(DateTime.now());
+      if (left > Duration.zero) {
         setState(() {
+          _totalDuration = total;
+          _endTime = end;
+          _remaining = left;
+          _isRunning = true;
+          _isFinished = false;
+        });
+        _startTicker();
+      } else {
+        setState(() {
+          _totalDuration = total;
           _remaining = Duration.zero;
+          _endTime = null;
           _isRunning = false;
           _isFinished = true;
         });
-      } else {
-        setState(() {
-          _remaining -= const Duration(milliseconds: 200);
-        });
+        await _storage.saveTimerState(totalSeconds: total.inSeconds);
       }
+    } else {
+      setState(() {
+        _totalDuration = total;
+        _remaining = total;
+      });
+    }
+  }
+
+  void _startTicker() {
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (!mounted) return;
+      _syncWithEndTime();
     });
   }
 
-  void _reset() {
+  void _syncWithEndTime() {
+    final end = _endTime;
+    if (end == null) return;
+    final left = end.difference(DateTime.now());
+    if (left <= Duration.zero) {
+      _countdownTimer?.cancel();
+      HapticFeedback.heavyImpact();
+      SystemSound.play(SystemSoundType.alert);
+      _storage.saveTimerState(totalSeconds: _totalDuration.inSeconds);
+      setState(() {
+        _remaining = Duration.zero;
+        _endTime = null;
+        _isRunning = false;
+        _isFinished = true;
+      });
+    } else {
+      setState(() {
+        _remaining = left;
+      });
+    }
+  }
+
+  Future<void> _startOrPause() async {
+    if (_isRunning) {
+      _countdownTimer?.cancel();
+      final left = _endTime?.difference(DateTime.now()) ?? _remaining;
+      await NotificationService.instance.cancelTimerNotification();
+      await _storage.saveTimerState(totalSeconds: _totalDuration.inSeconds);
+      if (!mounted) return;
+      setState(() {
+        _remaining = left > Duration.zero ? left : Duration.zero;
+        _endTime = null;
+        _isRunning = false;
+      });
+      return;
+    }
+
+    var startRemaining = _remaining;
+    if (startRemaining <= Duration.zero) {
+      startRemaining = _totalDuration;
+    }
+
+    await NotificationService.instance.requestPermissions();
+    final settings = await _storage.loadSettings();
+    final end = DateTime.now().add(startRemaining);
+    await NotificationService.instance.startTimerForegroundService(
+      endTime: end,
+      totalDuration: _totalDuration,
+      settings: settings,
+    );
+    await _storage.saveTimerState(
+      totalSeconds: _totalDuration.inSeconds,
+      endTimeMillis: end.millisecondsSinceEpoch,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _remaining = startRemaining;
+      _endTime = end;
+      _isRunning = true;
+      _isFinished = false;
+    });
+    _startTicker();
+    widget.onStartTapped?.call();
+  }
+
+  Future<void> _reset() async {
     _countdownTimer?.cancel();
+    await NotificationService.instance.cancelTimerNotification();
+    await NotificationService.instance.dismissAlarm();
+    await _storage.saveTimerState(totalSeconds: _totalDuration.inSeconds);
+    if (!mounted) return;
     setState(() {
       _isRunning = false;
       _isFinished = false;
+      _endTime = null;
       _remaining = _totalDuration;
     });
   }
 
-  void _selectPreset(Duration preset) {
+  Future<void> _selectPreset(Duration preset) async {
     _countdownTimer?.cancel();
+    await NotificationService.instance.cancelTimerNotification();
+    await _storage.saveTimerState(totalSeconds: preset.inSeconds);
+    if (!mounted) return;
     setState(() {
       _totalDuration = preset;
       _remaining = preset;
+      _endTime = null;
       _isRunning = false;
       _isFinished = false;
     });
   }
 
-  void _addOneMinute() {
+  Future<void> _addOneMinute() async {
+    final nextTotal = _totalDuration + const Duration(minutes: 1);
+    final nextRemaining = _remaining + const Duration(minutes: 1);
+    DateTime? nextEnd = _endTime?.add(const Duration(minutes: 1));
+
+    if (_isRunning && nextEnd != null) {
+      final settings = await _storage.loadSettings();
+      await NotificationService.instance.startTimerForegroundService(
+        endTime: nextEnd,
+        totalDuration: nextTotal,
+        settings: settings,
+      );
+      await _storage.saveTimerState(
+        totalSeconds: nextTotal.inSeconds,
+        endTimeMillis: nextEnd.millisecondsSinceEpoch,
+      );
+    } else {
+      await _storage.saveTimerState(totalSeconds: nextTotal.inSeconds);
+    }
+
+    if (!mounted) return;
     setState(() {
-      _totalDuration += const Duration(minutes: 1);
-      _remaining += const Duration(minutes: 1);
+      _totalDuration = nextTotal;
+      _remaining = nextRemaining;
+      _endTime = nextEnd;
       _isFinished = false;
     });
   }
@@ -202,7 +327,7 @@ class _TimerScreenState extends State<TimerScreen> {
     );
 
     if (picked != null) {
-      _selectPreset(picked);
+      await _selectPreset(picked);
     }
   }
 
@@ -241,35 +366,46 @@ class _TimerScreenState extends State<TimerScreen> {
                     ),
                   ),
                   const SizedBox(width: 14),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        formatClockTime(_now),
-                        style: textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          formatClockTime(_now),
+                          style: textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
-                      ),
-                      Text(
-                        formatFriendlyDate(_now),
-                        style: textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
+                        Text(
+                          formatFriendlyDate(_now),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                  const Spacer(),
                   if (_isRunning)
                     Chip(
-                      label: const Text('Running'),
+                      label: const Text('Alert Armed'),
                       avatar: Icon(
-                        Icons.bolt_rounded,
+                        Icons.notifications_active_rounded,
                         size: 16,
                         color: scheme.primary,
                       ),
                       side: BorderSide.none,
                       backgroundColor: scheme.surface,
+                    )
+                  else
+                    IconButton.filledTonal(
+                      tooltip: 'Test notification',
+                      onPressed: () async {
+                        await NotificationService.instance.requestPermissions();
+                        await NotificationService.instance
+                            .showTimerFinishedNow();
+                      },
+                      icon: const Icon(Icons.notifications_active_outlined),
                     ),
                 ],
               ),
@@ -387,6 +523,7 @@ class _TimerScreenState extends State<TimerScreen> {
               ),
               const SizedBox(width: 14),
               FilledButton.icon(
+                key: widget.startButtonKey,
                 onPressed: _startOrPause,
                 icon: Icon(
                   _isRunning ? Icons.pause_rounded : Icons.play_arrow_rounded,

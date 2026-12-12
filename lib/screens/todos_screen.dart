@@ -1,9 +1,10 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/todo_item.dart';
 import '../services/storage_service.dart';
 
-enum _TodoFilter { all, active, done }
+enum _TodoFilter { all, active, done, expired }
 
 class TodosScreen extends StatefulWidget {
   const TodosScreen({super.key, this.storage});
@@ -40,6 +41,7 @@ class _TodosScreenState extends State<TodosScreen> {
   }
 
   Future<void> _toggleTodo(TodoItem item) async {
+    HapticFeedback.selectionClick();
     setState(() {
       _todos = _todos
           .map((t) => t.id == item.id ? t.copyWith(isDone: !t.isDone) : t)
@@ -55,9 +57,12 @@ class _TodosScreenState extends State<TodosScreen> {
     await _save();
   }
 
-  Future<void> _clearCompleted() async {
+  Future<void> _clearCompletedOrExpired() async {
+    final now = DateTime.now();
     setState(() {
-      _todos = _todos.where((t) => !t.isDone).toList();
+      _todos = _todos
+          .where((t) => !t.isDone && !t.isExpired(now))
+          .toList();
     });
     await _save();
   }
@@ -66,6 +71,7 @@ class _TodosScreenState extends State<TodosScreen> {
     final titleController = TextEditingController();
     final noteController = TextEditingController();
     var priority = TodoPriority.normal;
+    var durationPreset = TodoDurationPreset.today;
 
     final created = await showModalBottomSheet<TodoItem>(
       context: context,
@@ -77,84 +83,113 @@ class _TodosScreenState extends State<TodosScreen> {
             final bottomInset = MediaQuery.of(context).viewInsets.bottom;
             return Padding(
               padding: EdgeInsets.fromLTRB(20, 4, 20, 24 + bottomInset),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'New To-Do',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: titleController,
-                    autofocus: true,
-                    textCapitalization: TextCapitalization.sentences,
-                    decoration: const InputDecoration(
-                      labelText: 'What needs to get done?',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: noteController,
-                    textCapitalization: TextCapitalization.sentences,
-                    decoration: const InputDecoration(
-                      labelText: 'Notes (optional)',
-                      border: OutlineInputBorder(),
-                    ),
-                    maxLines: 2,
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Priority',
-                    style: Theme.of(context).textTheme.labelLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  SegmentedButton<TodoPriority>(
-                    segments: const [
-                      ButtonSegment(
-                        value: TodoPriority.low,
-                        label: Text('Low'),
-                      ),
-                      ButtonSegment(
-                        value: TodoPriority.normal,
-                        label: Text('Normal'),
-                      ),
-                      ButtonSegment(
-                        value: TodoPriority.high,
-                        label: Text('High'),
-                      ),
-                    ],
-                    selected: {priority},
-                    onSelectionChanged: (selection) {
-                      setModalState(() => priority = selection.first);
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () {
-                        final title = titleController.text.trim();
-                        if (title.isEmpty) return;
-                        Navigator.of(context).pop(
-                          TodoItem(
-                            id: DateTime.now().microsecondsSinceEpoch.toString(),
-                            title: title,
-                            note: noteController.text.trim(),
-                            priority: priority,
-                            createdAt: DateTime.now(),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'New To-Do',
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
                           ),
-                        );
-                      },
-                      icon: const Icon(Icons.add_task_rounded),
-                      label: const Text('Add To-Do'),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: titleController,
+                      autofocus: true,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: const InputDecoration(
+                        labelText: 'What needs to get done?',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: noteController,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: const InputDecoration(
+                        labelText: 'Notes (optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                      maxLines: 2,
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Time Limit',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final preset in TodoDurationPreset.values)
+                          ChoiceChip(
+                            label: Text(switch (preset) {
+                              TodoDurationPreset.today => '24 Hours',
+                              TodoDurationPreset.week => '7 Days',
+                              TodoDurationPreset.month => '30 Days',
+                              TodoDurationPreset.forever => '∞ Forever',
+                            }),
+                            selected: durationPreset == preset,
+                            onSelected: (_) =>
+                                setModalState(() => durationPreset = preset),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Priority',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    SegmentedButton<TodoPriority>(
+                      segments: const [
+                        ButtonSegment(
+                          value: TodoPriority.low,
+                          label: Text('Low'),
+                        ),
+                        ButtonSegment(
+                          value: TodoPriority.normal,
+                          label: Text('Normal'),
+                        ),
+                        ButtonSegment(
+                          value: TodoPriority.high,
+                          label: Text('High'),
+                        ),
+                      ],
+                      selected: {priority},
+                      onSelectionChanged: (selection) {
+                        setModalState(() => priority = selection.first);
+                      },
+                    ),
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          final title = titleController.text.trim();
+                          if (title.isEmpty) return;
+                          final now = DateTime.now();
+                          Navigator.of(context).pop(
+                            TodoItem(
+                              id: now.microsecondsSinceEpoch.toString(),
+                              title: title,
+                              note: noteController.text.trim(),
+                              priority: priority,
+                              createdAt: now,
+                              expiresAt:
+                                  TodoItem.expiryFromPreset(durationPreset, now),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.add_task_rounded),
+                        label: const Text('Add To-Do'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             );
           },
@@ -169,13 +204,16 @@ class _TodosScreenState extends State<TodosScreen> {
   }
 
   List<TodoItem> get _filteredTodos {
+    final now = DateTime.now();
     switch (_filter) {
       case _TodoFilter.all:
-        return _todos;
+        return _todos.where((t) => !t.isExpired(now)).toList();
       case _TodoFilter.active:
-        return _todos.where((t) => !t.isDone).toList();
+        return _todos.where((t) => !t.isDone && !t.isExpired(now)).toList();
       case _TodoFilter.done:
         return _todos.where((t) => t.isDone).toList();
+      case _TodoFilter.expired:
+        return _todos.where((t) => t.isExpired(now)).toList();
     }
   }
 
@@ -183,13 +221,18 @@ class _TodosScreenState extends State<TodosScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final completedCount = _todos.where((t) => t.isDone).length;
-    final progress = _todos.isEmpty ? 0.0 : completedCount / _todos.length;
+    final now = DateTime.now();
+    final activePool = _todos.where((t) => !t.isExpired(now)).toList();
+    final completedCount = activePool.where((t) => t.isDone).length;
+    final expiredCount = _todos.where((t) => t.isExpired(now)).length;
+    final progress =
+        activePool.isEmpty ? 0.0 : completedCount / activePool.length;
     final items = _filteredTodos;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'todos_fab',
         onPressed: _openAddTodoSheet,
         icon: const Icon(Icons.add_rounded),
         label: const Text('Add To-Do'),
@@ -221,7 +264,7 @@ class _TodosScreenState extends State<TodosScreen> {
                               ),
                               const Spacer(),
                               Text(
-                                '$completedCount / ${_todos.length}',
+                                '$completedCount / ${activePool.length}',
                                 style: textTheme.titleSmall?.copyWith(
                                   color: scheme.primary,
                                   fontWeight: FontWeight.w700,
@@ -258,6 +301,8 @@ class _TodosScreenState extends State<TodosScreen> {
                                       _TodoFilter.all => 'All',
                                       _TodoFilter.active => 'Active',
                                       _TodoFilter.done => 'Done',
+                                      _TodoFilter.expired =>
+                                        'Expired ($expiredCount)',
                                     }),
                                     selected: _filter == filter,
                                     onSelected: (_) =>
@@ -268,10 +313,10 @@ class _TodosScreenState extends State<TodosScreen> {
                           ),
                         ),
                       ),
-                      if (completedCount > 0)
+                      if (completedCount > 0 || expiredCount > 0)
                         TextButton(
-                          onPressed: _clearCompleted,
-                          child: const Text('Clear done'),
+                          onPressed: _clearCompletedOrExpired,
+                          child: const Text('Clean up'),
                         ),
                     ],
                   ),
@@ -306,6 +351,7 @@ class _TodosScreenState extends State<TodosScreen> {
                                 const SizedBox(height: 8),
                             itemBuilder: (context, index) {
                               final item = items[index];
+                              final expired = item.isExpired(now);
                               return Dismissible(
                                 key: ValueKey(item.id),
                                 direction: DismissDirection.endToStart,
@@ -331,7 +377,7 @@ class _TodosScreenState extends State<TodosScreen> {
                                   child: ListTile(
                                     contentPadding: const EdgeInsets.symmetric(
                                       horizontal: 12,
-                                      vertical: 4,
+                                      vertical: 6,
                                     ),
                                     leading: Checkbox(
                                       value: item.isDone,
@@ -344,14 +390,48 @@ class _TodosScreenState extends State<TodosScreen> {
                                         decoration: item.isDone
                                             ? TextDecoration.lineThrough
                                             : null,
-                                        color: item.isDone
+                                        color: item.isDone || expired
                                             ? scheme.onSurfaceVariant
                                             : null,
                                       ),
                                     ),
-                                    subtitle: item.note.isNotEmpty
-                                        ? Text(item.note)
-                                        : null,
+                                    subtitle: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        if (item.note.isNotEmpty)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              bottom: 4,
+                                            ),
+                                            child: Text(item.note),
+                                          ),
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              item.expiresAt == null
+                                                  ? Icons.all_inclusive_rounded
+                                                  : Icons.timelapse_rounded,
+                                              size: 14,
+                                              color: expired
+                                                  ? scheme.error
+                                                  : scheme.primary,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              item.limitLabel(now),
+                                              style:
+                                                  textTheme.labelSmall?.copyWith(
+                                                color: expired
+                                                    ? scheme.error
+                                                    : scheme.onSurfaceVariant,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
                                     trailing: _PriorityBadge(
                                       priority: item.priority,
                                     ),

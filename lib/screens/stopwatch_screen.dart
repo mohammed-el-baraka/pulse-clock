@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../services/notification_service.dart';
 import '../utils/time_formatters.dart';
 
 class _LapRecord {
@@ -39,9 +40,14 @@ class _StopwatchScreenState extends State<StopwatchScreen> {
     if (_stopwatch.isRunning) {
       _stopwatch.stop();
       _ticker?.cancel();
+      NotificationService.instance.stopLiveService();
       setState(() {});
     } else {
       _stopwatch.start();
+      final startTime = DateTime.now().subtract(_stopwatch.elapsed);
+      NotificationService.instance.requestPermissions().then((_) {
+        NotificationService.instance.startStopwatchForegroundService(startTime);
+      });
       _ticker = Timer.periodic(const Duration(milliseconds: 30), (_) {
         if (mounted) setState(() {});
       });
@@ -71,6 +77,7 @@ class _StopwatchScreenState extends State<StopwatchScreen> {
     _stopwatch.stop();
     _stopwatch.reset();
     _lastLapTotal = Duration.zero;
+    NotificationService.instance.stopLiveService();
     setState(() {
       _laps.clear();
     });

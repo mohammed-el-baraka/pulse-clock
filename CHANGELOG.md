@@ -2,6 +2,15 @@
 
 All notable changes to **Pulse Clock** will be documented in this file.
 
+## [0.0.2] - 2026-12-12
+
+### Added
+- **Live Foreground Notifications:** Native Android `LiveTimerService` updates the notification every second with a live countdown/stopwatch progress bar, `Stop` action, and Android 16/17 promoted live updates.
+- **Phone Alarm & Vibration Settings:** Added a **Settings** screen (`⚙️`) to toggle the phone's default alarm ringtone, vibration, and vibration pattern (`Gentle`, `Strong`, `Continuous`), plus Dark Mode and Replay Tour.
+- **Time-Limited To-Dos:** Set `24 Hours`, `7 Days`, `30 Days`, or `∞ Forever` limits on tasks, with an `Expired` filter and cleanup action.
+- **Good & Bad Habit Vaults + Year Wrapped:** Track good habits and resist bad habits (clean days vs. slips) with challenge limits, quick templates, and a **Year Wrapped** summary screen.
+- **Interactive Spotlight Tour:** Transparent coach-mark walkthrough with wiggly arrows requiring you to tap each highlighted feature button.
+
 ## [0.0.1] - 2026-12-12
 
 ### Added

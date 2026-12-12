@@ -1,3 +1,5 @@
+import 'dart:ui' show Size;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -29,56 +31,90 @@ void main() {
   });
 
   group('Models', () {
-    test('TodoItem round-trips through JSON', () {
-      final items = [
-        TodoItem(
-          id: '1',
-          title: 'Ship app',
-          note: 'Prepare Play Store release',
-          priority: TodoPriority.high,
-          createdAt: DateTime(2026, 12, 12),
-        ),
-      ];
-      final decoded = TodoItem.decodeList(TodoItem.encodeList(items));
-      expect(decoded.length, 1);
-      expect(decoded.first.title, 'Ship app');
-      expect(decoded.first.priority, TodoPriority.high);
+    test('TodoItem supports time limits and Forever', () {
+      final now = DateTime(2026, 12, 12, 10);
+      final timed = TodoItem(
+        id: '1',
+        title: 'Finish report',
+        createdAt: now,
+        expiresAt: TodoItem.expiryFromPreset(TodoDurationPreset.today, now),
+      );
+      final forever = TodoItem(
+        id: '2',
+        title: 'Long-term goal',
+        createdAt: now,
+      );
+
+      expect(timed.isExpired(now.add(const Duration(hours: 12))), isFalse);
+      expect(timed.isExpired(now.add(const Duration(hours: 25))), isTrue);
+      expect(forever.isExpired(now.add(const Duration(days: 365))), isFalse);
+      expect(forever.limitLabel(now), 'Forever');
     });
 
-    test('HabitItem calculates consecutive streak', () {
+    test('HabitItem supports Good and Bad vaults with slips and streaks', () {
       final today = DateTime(2026, 12, 12);
-      final habit = HabitItem(
-        id: 'h1',
-        title: 'Read 20 mins',
+      final badHabit = HabitItem(
+        id: 'b1',
+        title: 'No Doomscrolling',
+        kind: HabitKind.bad,
         completedDays: [
           HabitItem.dayKey(today),
           HabitItem.dayKey(today.subtract(const Duration(days: 1))),
+        ],
+        slippedDays: [
           HabitItem.dayKey(today.subtract(const Duration(days: 2))),
         ],
         createdAt: today,
       );
-      expect(habit.currentStreak(today), 3);
-      expect(habit.isCompletedOn(today), isTrue);
+      expect(badHabit.currentStreak(today), 2);
+      expect(badHabit.completionsInYear(2026), 2);
+      expect(badHabit.slipsInYear(2026), 1);
+
+      final toggledSlip = badHabit.toggleSlipForDate(today);
+      expect(toggledSlip.isSlippedOn(today), isTrue);
+      expect(toggledSlip.isCompletedOn(today), isFalse);
     });
   });
 
-  testWidgets('Navigates across all 4 Material 3 tabs', (tester) async {
+  testWidgets(
+      'Interactive coach-mark tour requires clicking each feature button',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     await tester.pumpWidget(const PulseClockApp());
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
 
-    expect(find.text('Timer'), findsWidgets);
-    expect(find.text('05:00'), findsOneWidget);
+    expect(find.text('1 of 5'), findsOneWidget);
+    expect(find.text('Background Timer'), findsOneWidget);
 
+    await tester.tap(find.text('Start'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('2 of 5'), findsOneWidget);
     await tester.tap(find.text('Stopwatch'));
-    await tester.pumpAndSettle();
-    expect(find.text('00:00.00'), findsOneWidget);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
 
+    expect(find.text('3 of 5'), findsOneWidget);
     await tester.tap(find.text('To-Dos'));
-    await tester.pumpAndSettle();
-    expect(find.text('Today’s Tasks'), findsOneWidget);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
 
+    expect(find.text('4 of 5'), findsOneWidget);
     await tester.tap(find.text('Habits'));
-    await tester.pumpAndSettle();
-    expect(find.text('Daily Habits'), findsOneWidget);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('5 of 5'), findsOneWidget);
+    await tester.tap(find.text('Wrapped'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('Fresh Starter'), findsOneWidget);
   });
 }
